@@ -13,6 +13,11 @@ dependencies = [
     "Pillow>=11,<13",
     "opencv-python-headless>=4.10,<5",
     "loguru>=0.7,<0.8",
+    "sqlalchemy>=2.0,<3",
+    "psycopg[binary]>=3.2,<4",
+    "alembic>=1.15,<2",
+    "boto3>=1.35,<2",
+    "email-validator>=2.2,<3",
 ]
 
 [dependency-groups]
@@ -20,6 +25,9 @@ dev = ["pytest>=8,<10", "httpx>=0.28,<1", "pathspec>=0.12,<1", "ruff>=0.11,<1"]
 
 [tool.uv]
 package = false
+
+[tool.vercel]
+entrypoint = "app.main:app"
 
 [[tool.uv.index]]
 name = "pytorch-cpu"

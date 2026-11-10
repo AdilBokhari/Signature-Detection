@@ -41,6 +41,7 @@ class Prediction:
     width: int
     height: int
     inference_ms: float
+    detections: tuple[Detection, ...] = ()
 
 
 def decode_document(payload: bytes, max_pixels: int) -> Image.Image:
@@ -200,5 +201,10 @@ class SignatureDetector:
             elapsed = (time.perf_counter() - started) * 1000
             detections = restore_detections(output, image.width, image.height, self.input_size, 100)
             return Prediction(
-                annotate(image, detections), len(detections), image.width, image.height, elapsed
+                annotate(image, detections),
+                len(detections),
+                image.width,
+                image.height,
+                elapsed,
+                tuple(detections),
             )

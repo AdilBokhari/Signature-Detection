@@ -1,4 +1,4 @@
-name: API CI and laptop deployment
+name: API CI
 
 on:
   push:
@@ -17,6 +17,12 @@ on:
       - '.python-version'
       - 'pyproject.toml'
       - 'uv.lock'
+      - 'migrations/**'
+      - 'alembic.ini'
+      - 'compose.yaml'
+      - '.env.example'
+      - 'vercel.json'
+      - '.vercelignore'
   pull_request:
     paths:
       - '.github/workflows/api.yml'
@@ -32,6 +38,12 @@ on:
       - '.python-version'
       - 'pyproject.toml'
       - 'uv.lock'
+      - 'migrations/**'
+      - 'alembic.ini'
+      - 'compose.yaml'
+      - '.env.example'
+      - 'vercel.json'
+      - '.vercelignore'
   workflow_dispatch:
 
 permissions:
@@ -46,6 +58,18 @@ jobs:
     name: Test, build and publish
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: signatures_ci
+          POSTGRES_USER: signature
+          POSTGRES_PASSWORD: ci-database-only
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U signature -d signatures_ci"
+          --health-interval 5s --health-timeout 3s --health-retries 20
     permissions:
       contents: read
       packages: write
@@ -88,12 +112,25 @@ jobs:
               output.write(f'sha256={digest}\n')
           PY
 
-      - name: Check Python formatting and lint
+      - name: Check Python formatting, lint and frontend syntax
         run: |
-          uv run --frozen ruff check app scripts tests
-          uv run --frozen ruff format --check app scripts tests
+          uv run --frozen ruff check app scripts tests migrations
+          uv run --frozen ruff format --check app scripts tests migrations
+          node --check app/static/app.js
+
+      - name: Start isolated S3-compatible test storage
+        run: |
+          docker run --detach --name signature-storage-ci --memory 512m --cpus 1 \
+            --publish 127.0.0.1:18333:8333 \
+            --env AWS_ACCESS_KEY_ID=ci-access --env AWS_SECRET_ACCESS_KEY=ci-storage-only \
+            chrislusf/seaweedfs:4.53 mini -dir=/data -ip.bind=0.0.0.0
 
       - name: Run API tests with the saved model
+        env:
+          TEST_DATABASE_URL: postgresql+psycopg://signature:ci-database-only@127.0.0.1:5432/signatures_ci
+          TEST_S3_ENDPOINT_URL: http://127.0.0.1:18333
+          AWS_ACCESS_KEY_ID: ci-access
+          AWS_SECRET_ACCESS_KEY: ci-storage-only
         run: uv run --frozen pytest -q
 
       - name: Set up Docker Buildx
@@ -169,44 +206,10 @@ jobs:
 
       - name: Show container logs after a failure
         if: failure()
-        run: docker logs signature-api-ci || true
+        run: |
+          docker logs signature-api-ci || true
+          docker logs signature-storage-ci || true
 
       - name: Remove the temporary CI container
         if: always()
-        run: docker rm --force signature-api-ci || true
-
-  deploy:
-    name: Deploy to Windows laptop
-    needs: build
-    if: >-
-      github.event_name != 'pull_request' &&
-      vars.DEPLOY_ENABLED == 'true' &&
-      vars.DEPLOY_BRANCH != '' &&
-      github.ref == format('refs/heads/{0}', vars.DEPLOY_BRANCH)
-    runs-on: [self-hosted, Windows, X64, signature-laptop]
-    timeout-minutes: 15
-    concurrency:
-      group: signature-laptop-deployment
-      cancel-in-progress: false
-    permissions:
-      contents: read
-      packages: read
-    steps:
-      - name: Check out deployment files only
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          sparse-checkout: deploy
-
-      - name: Pull, deploy and verify the tested image
-        shell: powershell
-        env:
-          SIGNATURE_IMAGE: ${{ needs.build.outputs.image }}
-          EXPECTED_MODEL_SHA256: ${{ needs.build.outputs.model_sha256 }}
-          GHCR_USERNAME: ${{ github.actor }}
-          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          DEPLOY_PORT: ${{ vars.DEPLOY_PORT || '8000' }}
-          DOCKER_EXE: ${{ vars.DOCKER_EXE }}
-        run: |
-          .\deploy\deploy-laptop.ps1 -Image $env:SIGNATURE_IMAGE `
-            -ExpectedModelSha256 $env:EXPECTED_MODEL_SHA256 -Port ([int]$env:DEPLOY_PORT)
+        run: docker rm --force signature-api-ci signature-storage-ci || true

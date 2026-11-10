@@ -33,7 +33,7 @@ def client():
 
 def test_swagger_describes_binary_image_upload_and_response(client):
     assert client.get("/docs").status_code == 200
-    assert client.get("/", follow_redirects=False).headers["location"] == "/docs"
+    assert client.get("/").status_code == 200
     spec = client.get("/openapi.json").json()
     operation = spec["paths"]["/predict"]["post"]
     assert "multipart/form-data" in operation["requestBody"]["content"]

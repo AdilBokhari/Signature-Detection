@@ -1,6 +1,8 @@
 # Signature Detection Using YOLOX-Tiny
 
-For automated API testing, container publishing and deployment to the Windows laptop, see the [GitHub Actions CI/CD guide](github-actions-deployment.md), added **10 November 2026**. It includes the files to push and the browser steps for registering a self-hosted runner and configuring deployment.
+**Database/storage update, 10 November 2026:** see the [PostgreSQL and S3 guide](persistence.md) for the current users/authentication, durable jobs/results, private images/model artifacts, migrations, Docker setup and verification. With persistence configured, `/predict` requires login and records a job; the report's section 15 describes the earlier stateless API release.
+
+**Frontend and hosting update, 10 November 2026:** [Signature Studio](frontend.md) adds email/password login/signup and an upload/execute/prediction page. The explicit local seed creates the requested demo account. Follow the [Vercel browser setup guide](vercel-deployment.md) for cloud database/storage, environment variables and GitHub CI/CD. The Cloudflare tunnel is stopped and the laptop deployment job removed; [CI details](github-actions-deployment.md).
 
 Project documentation and completed-run report, prepared **4 November 2026**; API and Docker instructions and completed container checks added **5 November 2026**.
 

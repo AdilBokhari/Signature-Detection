@@ -16,6 +16,8 @@ RUN --mount=type=cache,target=/root/.cache/uv uv sync --frozen --no-dev
 RUN groupadd --gid 10001 api && useradd --uid 10001 --gid api --no-create-home api
 COPY --chown=api:api app ./app
 COPY --chown=api:api vendor ./vendor
+COPY --chown=api:api alembic.ini ./alembic.ini
+COPY --chown=api:api migrations ./migrations
 COPY --chown=api:api signature_yolox/api_model ./signature_yolox/api_model
 
 USER api

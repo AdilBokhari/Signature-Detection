@@ -1,0 +1,17 @@
+# Upload only the inference application, its locked dependencies and serving model.
+/*
+!/app/
+!/vendor/
+!/signature_yolox/
+!/pyproject.toml
+!/uv.lock
+!/.python-version
+!/vercel.json
+/signature_yolox/*
+!/signature_yolox/api_model/
+/signature_yolox/api_model/*
+!/signature_yolox/api_model/model.pth
+!/signature_yolox/api_model/metadata.json
+**/__pycache__/
+**/*.pyc
+**/.DS_Store

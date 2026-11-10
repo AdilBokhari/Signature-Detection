@@ -1,0 +1,281 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#173e35" />
+    <title>Signature Studio</title>
+    <link rel="icon" href="/static/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/static/styles.css" />
+    <script src="/static/app.js" defer></script>
+  </head>
+  <body>
+    <header class="topbar">
+      <a class="brand" href="/" aria-label="Signature Studio home"
+        ><span class="brand-mark" aria-hidden="true">S<span>·</span></span>
+        Signature<span class="brand-light">Studio</span></a
+      >
+      <nav aria-label="Main navigation">
+        <a href="/docs" target="_blank" rel="noopener"
+          >API docs <span aria-hidden="true">↗</span></a
+        ><span class="model-badge">YOLOX-Tiny</span
+        ><button id="logout" class="quiet" hidden>Sign out</button>
+      </nav>
+    </header>
+    <main>
+      <section id="auth-view" class="auth-layout" hidden>
+        <div class="intro">
+          <p class="eyebrow">
+            <span class="status-dot"></span> DOCUMENT INTELLIGENCE
+          </p>
+          <h1>
+            A clearer view of<br />every signature<span class="accent">.</span>
+          </h1>
+          <p class="intro-copy">
+            Turn a document image into a visual map of its handwritten
+            signatures. Upload a page. Run the model. See the details.
+          </p>
+          <div class="document-art" aria-hidden="true">
+            <div class="paper">
+              <div class="paper-top">
+                <span>DOCUMENT / 001</span><span>↗</span>
+              </div>
+              <div class="paper-title"></div>
+              <div class="paper-line wide"></div>
+              <div class="paper-line"></div>
+              <div class="paper-line wide"></div>
+              <div class="paper-line short"></div>
+              <div class="signature-box">
+                <span class="box-label">signature · 0.98</span
+                ><span class="handwriting">A. Hussain</span><i></i>
+              </div>
+              <div class="paper-footer">SIGNATURE LOCATED<span>✓</span></div>
+            </div>
+            <div class="art-caption">
+              <span>01 — UPLOAD</span><span>02 — DETECT</span
+              ><span>03 — REVIEW</span>
+            </div>
+          </div>
+          <p class="small-note">
+            Locates signatures. Does not verify identity or authenticity.
+          </p>
+        </div>
+        <div class="auth-card">
+          <span class="card-index">YOUR WORKSPACE</span>
+          <div class="auth-tabs" role="tablist" aria-label="Account access">
+            <button
+              id="login-tab"
+              role="tab"
+              aria-selected="true"
+              aria-controls="auth-form"
+            >
+              Log in</button
+            ><button
+              id="signup-tab"
+              role="tab"
+              aria-selected="false"
+              aria-controls="auth-form"
+            >
+              Sign up
+            </button>
+          </div>
+          <h2 id="auth-title">Welcome back.</h2>
+          <p id="auth-copy" class="muted">
+            Log in to start your next document review.
+          </p>
+          <form id="auth-form">
+            <label for="email">Email address</label
+            ><input
+              id="email"
+              name="email"
+              type="email"
+              placeholder="you@example.com"
+              autocomplete="email"
+              maxlength="254"
+              required
+            />
+            <label for="password">Password</label>
+            <div class="password-field">
+              <input
+                id="password"
+                name="password"
+                type="password"
+                placeholder="Enter your password"
+                autocomplete="current-password"
+                maxlength="128"
+                required
+              /><button
+                id="show-password"
+                type="button"
+                aria-label="Show password"
+                aria-pressed="false"
+              >
+                Show
+              </button>
+            </div>
+            <p id="password-help" class="field-help" hidden>
+              Use at least 8 characters.
+            </p>
+            <p id="auth-error" class="message error" role="alert" hidden></p>
+            <button id="auth-submit" type="submit" class="primary">
+              Log in <span aria-hidden="true">↗</span>
+            </button>
+          </form>
+          <p class="auth-footnote">
+            Your documents and results stay in your account.
+          </p>
+        </div>
+      </section>
+
+      <section id="workspace-view" class="workspace" hidden>
+        <div class="workspace-heading">
+          <div>
+            <p class="eyebrow">YOUR DOCUMENT WORKSPACE</p>
+            <h1>Find the signatures<span class="accent">.</span></h1>
+            <p class="muted">
+              Upload one document image and let the model locate handwritten
+              signatures.
+            </p>
+          </div>
+          <div class="user-chip">
+            <span class="avatar" aria-hidden="true">U</span
+            ><span
+              ><span class="user-label">SIGNED IN AS</span
+              ><span id="user-email"></span
+            ></span>
+          </div>
+        </div>
+        <div class="workflow-bar">
+          <span><b>01</b> Upload a document</span
+          ><span><b>02</b> Execute detection</span
+          ><span><b>03</b> Review &amp; download</span>
+        </div>
+        <div class="workspace-grid">
+          <section class="panel upload-panel" aria-labelledby="upload-title">
+            <div class="panel-heading">
+              <h2 id="upload-title">Source document</h2>
+              <span class="panel-number">01</span>
+            </div>
+            <input
+              id="file-input"
+              type="file"
+              accept="image/jpeg,image/png,image/webp,image/bmp,image/tiff,.tif,.tiff"
+              hidden
+            />
+            <button id="dropzone" class="dropzone" type="button">
+              <span class="upload-icon" aria-hidden="true">↑</span
+              ><strong>Drop your image here</strong
+              ><span>or <span class="text-link">browse files</span></span
+              ><small id="upload-help"
+                >JPEG, PNG, WEBP, BMP or single-page TIFF · up to 20 MiB</small
+              >
+            </button>
+            <div id="source-preview" class="preview-container" hidden>
+              <div class="image-stage">
+                <img id="source-image" alt="Uploaded document preview" />
+                <p id="source-unavailable" class="muted" hidden>
+                  Your browser cannot preview this format. You can still run
+                  detection.
+                </p>
+              </div>
+              <div class="file-info">
+                <div>
+                  <strong id="file-name"></strong
+                  ><span id="file-size" class="muted"></span>
+                </div>
+                <button id="change-file" class="quiet" type="button">
+                  Change
+                </button>
+              </div>
+            </div>
+            <div class="upload-bottom">
+              <p class="field-help">
+                The result keeps your document's original dimensions.
+              </p>
+              <button id="execute" class="primary" type="button" disabled>
+                Execute detection <span aria-hidden="true">↗</span>
+              </button>
+              <p
+                id="job-status"
+                class="message"
+                role="status"
+                aria-live="polite"
+                hidden
+              ></p>
+              <p id="job-error" class="message error" role="alert" hidden></p>
+            </div>
+          </section>
+          <section
+            class="panel result-panel"
+            aria-labelledby="result-title"
+            aria-busy="false"
+          >
+            <div class="panel-heading">
+              <h2 id="result-title">Prediction result</h2>
+              <span id="result-badge" class="result-badge"
+                >Awaiting document</span
+              >
+            </div>
+            <div id="empty-result" class="empty-result">
+              <span class="result-icon" aria-hidden="true">⌗</span>
+              <h3>Your results appear here</h3>
+              <p>
+                Upload an image and select Execute detection.<br />Detected
+                signatures will be outlined on the page.
+              </p>
+            </div>
+            <div id="result-content" hidden>
+              <div class="result-metrics">
+                <div>
+                  <span>SIGNATURES FOUND</span
+                  ><strong id="detection-count">0</strong>
+                </div>
+                <div>
+                  <span>MODEL TIME</span><strong id="inference-time">—</strong>
+                </div>
+                <div>
+                  <span>DIMENSIONS</span
+                  ><strong id="image-dimensions">—</strong>
+                </div>
+              </div>
+              <div class="image-stage result-stage">
+                <img
+                  id="result-image"
+                  alt="Document with predicted signature bounding boxes"
+                />
+              </div>
+              <div class="result-footer">
+                <p id="result-note" class="field-help">
+                  Review the highlighted regions before using a prediction.
+                </p>
+                <a
+                  id="download"
+                  class="download-button"
+                  download="prediction.png"
+                  >Download PNG <span aria-hidden="true">↓</span></a
+                >
+              </div>
+            </div>
+          </section>
+        </div>
+        <p class="workspace-disclaimer">
+          A detection is a model prediction, not a verification of the signer or
+          the signature's authenticity.
+        </p>
+      </section>
+      <p id="boot-message" class="boot-message" role="status">
+        Opening your workspace…
+      </p>
+      <noscript
+        ><p class="boot-message">
+          Please enable JavaScript to use Signature Studio.
+        </p></noscript
+      >
+    </main>
+    <footer class="site-footer">
+      <span>Signature Studio</span
+      ><span>Handwritten signature detection · YOLOX-Tiny</span
+      ><span>Made for a closer look.</span>
+    </footer>
+  </body>
+</html>

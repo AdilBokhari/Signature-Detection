@@ -4,12 +4,23 @@ import logging
 from contextlib import asynccontextmanager
 from typing import Annotated
 
-from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
-from fastapi.responses import JSONResponse, RedirectResponse, Response
+from botocore.exceptions import BotoCoreError, ClientError
+from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, UploadFile
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.staticfiles import StaticFiles
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.exc import SQLAlchemyError
 from starlette.middleware import Middleware
 
+from app.database import Database
+from app.dependencies import prediction_user
 from app.detector import InvalidDocument, SignatureDetector
-from app.settings import Settings
+from app.jobs import read_upload, run_job
+from app.models import ModelArtifact, User
+from app.routes import router
+from app.settings import ROOT, Settings
+from app.storage import ObjectStorage
 
 LOGGER = logging.getLogger(__name__)
 
@@ -57,17 +68,54 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(application: FastAPI):
-        application.state.detector = SignatureDetector(settings)
-        yield
-        del application.state.detector
+        application.state.settings = settings
+        application.state.database = None
+        application.state.storage = None
+        try:
+            model_settings = settings
+            if settings.database_url:
+                database = Database(settings.database_url)
+                application.state.database = database
+                database.check(schema=True)
+                storage = ObjectStorage(settings)
+                application.state.storage = storage
+                storage.initialize()
+                model_settings = storage.prepare_model(settings)
+            detector = SignatureDetector(model_settings)
+            application.state.detector = detector
+            if settings.database_url:
+                weights_key, metadata_key = storage.publish_model(model_settings, detector.sha256)
+                with database.sessions.begin() as session:
+                    session.execute(
+                        insert(ModelArtifact)
+                        .values(
+                            sha256=detector.sha256,
+                            weights_key=weights_key,
+                            metadata_key=metadata_key,
+                            metadata_json=detector.metadata,
+                        )
+                        .on_conflict_do_nothing(index_elements=["sha256"])
+                    )
+            yield
+        finally:
+            if application.state.database:
+                application.state.database.close()
+            if application.state.storage:
+                application.state.storage.client.close()
+            if hasattr(application.state, "detector"):
+                del application.state.detector
 
     application = FastAPI(
         title="Signature Detection API",
-        version="1.0.0",
+        version="2.0.0",
         description=(
             "Upload a document image to locate handwritten signatures using the trained "
             "official YOLOX-Tiny model. The response is the annotated PNG at the document's "
-            "original, EXIF-oriented dimensions. This detects signatures; it does not verify identity."
+            "original, EXIF-oriented dimensions. This detects signatures; it does not verify identity. "
+            "With DATABASE_URL configured, sign up at POST /users, log in at POST /auth/login, "
+            "and enter the bearer token in Authorize. Predictions then save user-owned jobs and "
+            "results in PostgreSQL and images/model artifacts in S3-compatible storage. "
+            "POST /jobs runs synchronously and returns saved job/result metadata."
         ),
         lifespan=lifespan,
         middleware=[
@@ -75,14 +123,70 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         ],
         swagger_ui_parameters={"displayRequestDuration": True},
     )
+    application.include_router(router)
+    application.mount("/static", StaticFiles(directory=ROOT / "app/static"), name="static")
+
+    @application.exception_handler(SQLAlchemyError)
+    async def database_error(request: Request, error: SQLAlchemyError):
+        LOGGER.exception("Database operation failed", exc_info=error)
+        return JSONResponse({"detail": "Database operation unavailable."}, status_code=503)
+
+    @application.exception_handler(BotoCoreError)
+    @application.exception_handler(ClientError)
+    async def storage_error(request: Request, error: Exception):
+        LOGGER.exception("Object storage operation failed", exc_info=error)
+        return JSONResponse({"detail": "Object storage is unavailable."}, status_code=503)
+
+    @application.exception_handler(RequestValidationError)
+    async def validation_error(request: Request, error: RequestValidationError):
+        # Validation details must not reflect submitted passwords or tokens.
+        return JSONResponse(
+            {
+                "detail": [
+                    {"loc": list(item["loc"]), "msg": item["msg"], "type": item["type"]}
+                    for item in error.errors()
+                ]
+            },
+            status_code=422,
+        )
 
     @application.get("/", include_in_schema=False)
+    @application.get("/login", include_in_schema=False)
+    @application.get("/signup", include_in_schema=False)
+    @application.get("/workspace", include_in_schema=False)
     async def index():
-        return RedirectResponse("/docs")
+        return FileResponse(
+            ROOT / "app/static/index.html",
+            headers={
+                "Cache-Control": "no-store",
+                "X-Content-Type-Options": "nosniff",
+                "Content-Security-Policy": (
+                    "default-src 'self'; img-src 'self' blob: https:; "
+                    "script-src 'self'; style-src 'self'; connect-src 'self'; "
+                    "base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+                ),
+            },
+        )
+
+    @application.get("/ui/config", include_in_schema=False)
+    def ui_config():
+        return {
+            "max_upload_bytes": settings.max_upload_bytes,
+            "accounts_enabled": bool(settings.database_url),
+        }
 
     @application.get("/health", tags=["Service"], summary="Model readiness and upload limits")
-    async def health(request: Request):
+    def health(request: Request):
         detector = request.app.state.detector
+        if request.app.state.database:
+            try:
+                request.app.state.database.check()
+                request.app.state.storage.check()
+            except Exception:
+                LOGGER.exception("Persistence readiness check failed")
+                return JSONResponse(
+                    {"status": "unavailable", "persistence": "unavailable"}, status_code=503
+                )
         return {
             "status": "ready",
             "model": "yolox-tiny",
@@ -92,6 +196,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "model_sha256": detector.sha256,
             "max_upload_bytes": settings.max_upload_bytes,
             "max_image_pixels": settings.max_image_pixels,
+            "persistence": "ready" if settings.database_url else "disabled",
         }
 
     @application.post(
@@ -135,12 +240,27 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 description="Overlap threshold for suppressing duplicate predictions.",
             ),
         ] = 0.65,
+        user: Annotated[User | None, Depends(prediction_user)] = None,
     ):
-        payload = file.file.read(settings.max_upload_bytes + 1)
-        if len(payload) > settings.max_upload_bytes:
-            raise HTTPException(413, "Uploaded image exceeds the configured file size limit.")
+        payload = read_upload(file, settings.max_upload_bytes)
+        job_id = None
+        if user is not None:
+            with request.app.state.database.sessions() as session:
+                job, _, prediction = run_job(
+                    request,
+                    session,
+                    user.id,
+                    payload,
+                    file.filename or "document",
+                    confidence,
+                    nms_iou,
+                )
+                job_id = str(job.id)
+        else:
+            prediction = None
         try:
-            prediction = request.app.state.detector.predict(payload, confidence, nms_iou)
+            if prediction is None:
+                prediction = request.app.state.detector.predict(payload, confidence, nms_iou)
         except InvalidDocument as error:
             raise HTTPException(error.status_code, str(error)) from error
         except RuntimeError as error:
@@ -158,6 +278,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "X-Image-Width": str(prediction.width),
                 "X-Image-Height": str(prediction.height),
                 "Cache-Control": "no-store",
+                **({"X-Job-ID": job_id} if job_id else {}),
             },
         )
 

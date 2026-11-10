@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import io
 import json
+import os
 from pathlib import Path
 
 import httpx
@@ -20,6 +21,11 @@ def main() -> None:
     parser.add_argument("--url", default="http://127.0.0.1:8000")
     parser.add_argument("--image", type=Path)
     parser.add_argument("--output", type=Path, default=Path(".artifacts/prediction.png"))
+    parser.add_argument(
+        "--token-env",
+        default="SIGNATURE_API_TOKEN",
+        help="Environment variable containing a bearer token for persistence-enabled APIs.",
+    )
     args = parser.parse_args()
 
     if args.image:
@@ -29,7 +35,11 @@ def main() -> None:
         Image.new("RGB", (800, 1000), "white").save(buffer, format="PNG")
         payload, filename = buffer.getvalue(), "blank-page.png"
 
-    with httpx.Client(base_url=args.url.rstrip("/"), timeout=120, trust_env=False) as client:
+    token = os.getenv(args.token_env)
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    with httpx.Client(
+        base_url=args.url.rstrip("/"), timeout=120, trust_env=False, headers=headers
+    ) as client:
         health = client.get("/health")
         health.raise_for_status()
         docs = client.get("/docs")
@@ -67,6 +77,7 @@ def main() -> None:
                 "output_dimensions": dimensions,
                 "detections": int(response.headers["X-Detection-Count"]),
                 "inference_ms": float(response.headers["X-Inference-Time-Ms"]),
+                "job_id": response.headers.get("X-Job-ID"),
                 "swagger": "passed",
                 "invalid_upload": invalid.status_code,
                 "empty_upload": empty.status_code,
