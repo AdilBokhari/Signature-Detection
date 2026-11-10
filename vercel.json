@@ -1,10 +1,6 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "functions": {
-    "app/main.py": {
-      "maxDuration": 300,
-      "includeFiles": "{vendor/**,app/static/**,signature_yolox/api_model/model.pth,signature_yolox/api_model/metadata.json}",
-      "excludeFiles": "{Datasets/**,tests/**,docs/**,deliverables/**,.artifacts/**,signature_yolox/merged_coco/**,signature_yolox/outputs/**}"
-    }
-  }
+  "framework": "container",
+  "fluid": true,
+  "regions": ["sin1"]
 }
