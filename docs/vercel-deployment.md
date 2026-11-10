@@ -1,150 +1,79 @@
-# Deploy Signature Studio on Vercel
+﻿# Vercel deployment
 
-Prepared 10 November 2026. These files are ready locally; no Vercel account, cloud database, bucket or live Vercel deployment has been created by this change. You will push the code yourself.
+Deployed and verified on **10 November 2026**.
 
-## Deployment layout and feasibility
+- App: **https://signature-detection-six.vercel.app**
+- Swagger: **https://signature-detection-six.vercel.app/docs**
+- Health: **https://signature-detection-six.vercel.app/health**
+- Vercel project: `signature-detection`, team `bokhariadil-9717s-projects`.
+- Runtime: **Container**, built from the existing root Dockerfile, with Fluid compute in Singapore (`sin1`).
+- Deployed code: `49c708215b6527457419675b749bf70d38cbce42` (`Configure Vercel container deployment`).
+- Deployment: `dpl_G8eomwGQiPQdJJty66B9a9pg3KQv`, status **READY**.
 
-```mermaid
-flowchart LR
-    G[GitHub repository] --> C[GitHub Actions: checks and Docker build]
-    G --> V[Vercel Git integration: deploy]
-    B[Browser] -->|HTTPS: UI, login, upload| A[FastAPI on Vercel / CPU model]
-    V --> A
-    A --> P[(Managed PostgreSQL)]
-    A --> S[(Private S3: images and model)]
-    B -->|Short-lived signed result URL| S
-```
+## Account and storage setup
 
-This deploys the frontend **and** the FastAPI model service together. Vercel detects `app.main:app`, installs Python dependencies using `pyproject.toml`/`uv.lock`, and runs the ASGI application. It does not run Docker Compose. The existing localhost PostgreSQL and SeaweedFS cannot serve a cloud function, so create cloud equivalents first. [FastAPI on Vercel](https://vercel.com/docs/frameworks/backend/fastapi), [Python runtime](https://vercel.com/docs/functions/runtimes/python).
+Vercel, Neon and AWS plugin connections were verified. Vercel needed team authorization and GitHub account/repository access, which the user supplied. AWS identity/read access worked, but an organization service control policy explicitly denied S3 bucket creation. No AWS bucket or IAM access key was created.
 
-The PyTorch bundle exceeds the standard 500 MB Python limit. Current Vercel documentation offers a **5 GB large-functions public beta** with Fluid compute and Active CPU. This deployment depends on that feature being available to your project; a successful local test does not prove a successful Vercel build. Hobby has a 2 GB function memory ceiling and 300-second maximum duration. Vercel limits request/response bodies to 4.5 MB, so this app caps hosted uploads at **4 MiB** and loads result PNGs directly from private S3 using short-lived links. [Current function limits](https://vercel.com/docs/functions/limitations).
+The deployed app uses the existing Neon project `my-first-project` in `aws-ap-southeast-1`, production branch `br-proud-frog-aowgenwh`. The database is `neondb`. The previously empty database now contains the Alembic-managed application schema at revision `0001_persistence`.
 
-Vercel Hobby is free for eligible personal, noncommercial use within its quotas. PostgreSQL and S3 have separate plans, quotas and possible charges; the complete service is not guaranteed to cost zero. [Hobby plan](https://vercel.com/docs/plans/hobby).
+Private Neon S3-compatible buckets `signature-images` and `signature-models` store documents, prediction PNGs and trusted model artifacts. A branch-scoped credential permits storage read/write; secret values are stored as sensitive Vercel production environment variables. A local ignored `.env.deployment` supports deployment verification; the original local `.env` was preserved. Never commit or share either credential file.
 
-## 1. Finish local testing and push
+## Why the Container runtime is used
 
-Follow [local frontend testing](frontend.md). Push the completed application to your own `AdilBokhari/Signature-Detection` repository and the branch you want Vercel to deploy. Include `app/`, `vendor/`, `pyproject.toml`, `uv.lock`, `.python-version`, `vercel.json`, `.vercelignore`, the migrations and the two serving-model files:
+The native Python build installed the locked CPU dependencies and produced a 1202.73 MB function. It then failed with `NOW_SANDBOX_WORKER_MAX_LAMBDA_SIZE` despite large-functions packaging and Fluid settings. The working release uses Vercel's supported Container runtime with the existing Dockerfile, retaining the same model and inference code.
 
-```text
-signature_yolox/api_model/model.pth
-signature_yolox/api_model/metadata.json
-```
+`vercel.json` selects `container`, enables Fluid compute and selects `sin1`. `.vercelignore` includes the Dockerfile, Docker allowlist, migration files, application, vendor code and the two serving-model files. Datasets, training outputs, local secrets and verification artifacts are excluded. See [Vercel Container runtime](https://vercel.com/docs/functions/runtimes/container).
 
-The serving model is deliberately allowed by `.gitignore`. Keep `.env`, `.env.vercel`, `.venv`, datasets, notebook training outputs and `.artifacts` out of uploads. `.vercelignore` restricts deployment uploads to runtime files, not the notebook or training workspace.
+## Test the public app
 
-## 2. Create cloud PostgreSQL
+1. Open the app URL and log in with `temp@mail.com` / `12345678`, or use **Sign up** to create your own account.
+2. Upload a suitable document image and select **Execute detection**.
+3. Review the annotated image and detection count, then choose **Download PNG**.
+4. Sign out. For API testing, open `/docs`, call `/auth/login`, and enter the returned bearer token in **Authorize**.
 
-1. In the Neon console, create a PostgreSQL project/database in a region close to the chosen Vercel function region. You can also use another reachable managed PostgreSQL provider.
-2. Select **Connect**, copy the connection URL and retain its SSL query parameters. For the running app, use the pooled URL if supplied; it typically contains `-pooler` in the hostname. For migrations, use the direct URL from the same dialog.
-3. Change only the URL scheme from `postgresql://` to **`postgresql+psycopg://`**. Keep the password URL-encoded. The app uses SQLAlchemy with psycopg, not a provider-specific HTTP driver.
-4. Make a separate preview database/branch if you want Vercel preview deployments. Do not point unreviewed previews at your production database.
+The demo account is shared and has a publicly documented password. Use your own account for your documents. Hosted uploads are capped at 4 MiB and 12 million decoded pixels. Result images use owner-authorized, five-minute signed S3 links; buckets remain private. Container cold starts can take longer than warm requests. Cloudflare is stopped and the laptop is not required for the hosted app.
 
-On Vercel, the app uses `NullPool` and disables automatic prepared statements, allowing the provider's pooler to manage connections. [Neon connection instructions](https://neon.com/docs/connect/connect-from-any-app).
+## Production settings
 
-## 3. Create private AWS S3 buckets
-
-1. In AWS, open **S3 → Create bucket**. Create two uniquely named buckets, for example `adil-signature-images-UNIQUE` and `adil-signature-models-UNIQUE`, in the same region.
-2. Keep **Block all public access** enabled and the default bucket-owner-enforced object ownership. Use default S3-managed encryption for this example. Do not turn either bucket into a public website.
-3. In **IAM**, create an application user with no console login. Create an access key for this application. Save the access key ID and secret in your password manager.
-4. Create/attach a policy using [deploy/vercel/s3-policy.json](../deploy/vercel/s3-policy.json), replacing both placeholder bucket names throughout. It grants bucket readiness checks, image read/write/cleanup and trusted model read/write. It does not require administrator access or bucket creation.
-5. Set `S3_REGION` to the buckets' region. For AWS S3, leave `S3_ENDPOINT_URL` **unset**; never copy the local `http://127.0.0.1:8333` endpoint into Vercel. A different S3 provider needs its own public HTTPS API endpoint and signing credentials.
-
-An image is fetched with an authenticated, expiring signed GET URL; no public-read policy or browser CORS configuration is needed for the UI's `<img>` display/download. [S3 public-access controls](https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-control-block-public-access.html), [AWS bucket policy examples](https://docs.aws.amazon.com/AmazonS3/latest/userguide/example-bucket-policies.html).
-
-## 4. Apply migrations once from your laptop
-
-Keep your local `.env` unchanged. Copy the cloud template:
-
-```powershell
-Copy-Item deploy/vercel/environment.example .env.vercel
-```
-
-Edit the ignored `.env.vercel` with the **direct cloud PostgreSQL URL**, S3 credentials and real bucket names. Then:
-
-```powershell
-uv run --frozen --env-file .env.vercel python -m app.migrate
-```
-
-The new cloud database starts empty: local users/jobs/images are not automatically copied. Create an account through the deployed signup page. If you deliberately want the same shared demo account in the cloud database too, run this explicit command against `.env.vercel`:
-
-```powershell
-uv run --frozen --env-file .env.vercel python -m app.seed_demo
-```
-
-That account has the publicly documented demo password, so keep its documents suitable for a shared demonstration. Migrations are intentionally not run on every Vercel build or from preview builds. Apply future schema changes explicitly before releasing compatible app code.
-
-## 5. Import the repository in the Vercel browser UI
-
-1. Sign in to Vercel using the GitHub account that owns the personal repository.
-2. Choose **Add New → Project → Import Git Repository**. Install/authorize the Vercel GitHub integration for `AdilBokhari/Signature-Detection`, then select **Import**.
-3. Use the repository root as **Root Directory**. Select **FastAPI** if the framework is not detected. Leave install/build/output overrides at their framework defaults. There is no frontend `npm build`, Dockerfile build, or `uvicorn` start command to enter.
-4. Before the first deployment, open **Environment Variables** and add the values in the next section for **Production**. Add separate preview values only if you have created separate preview storage/database resources.
-5. Enable **Fluid compute / Active CPU** if your project does not already use it. Set `VERCEL_SUPPORT_LARGE_FUNCTIONS=1` before building. If large functions cannot be enabled for your project, stop here: this CPU PyTorch backend cannot fit the standard bundle limit. Use a container host for the backend instead of repeatedly rebuilding the same oversized package.
-6. Select **Deploy**. After import, verify **Settings → Git** shows the intended production branch (usually `main`). In **Settings → Functions**, choose a region close to PostgreSQL/S3. Apply changes with a new deployment if needed.
-
-Vercel supports Python 3.12 and reads the version constraint from this repository. `vercel.json` sets a 300-second function duration and explicitly includes the trusted weights, metadata, vendored YOLOX and frontend assets.
-
-## 6. Production environment variables
-
-Use the template as a checklist, entering the actual values in Vercel's settings. **Do not put secret keys in browser JavaScript or commit `.env.vercel`.**
-
-| Name | Value |
+| Variable | Configured value or source |
 |---|---|
-| `DATABASE_URL` | Cloud **pooled** URL, starting `postgresql+psycopg://`, with SSL enabled |
-| `S3_ACCESS_KEY_ID` | Application IAM access key ID |
-| `S3_SECRET_ACCESS_KEY` | Application IAM secret access key |
-| `S3_REGION` | Region of both buckets, e.g. `us-east-1` |
-| `S3_IMAGES_BUCKET` | Exact private images bucket name |
-| `S3_MODELS_BUCKET` | Exact private models bucket name |
+| `DATABASE_URL` | Neon pooled PostgreSQL URL, SQLAlchemy psycopg scheme, SSL enabled; sensitive |
+| `S3_ENDPOINT_URL` | Production branch's Neon HTTPS S3 endpoint |
+| `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | Branch-scoped storage credential; sensitive |
+| `S3_REGION` | `ap-southeast-1` |
+| `S3_IMAGES_BUCKET`, `S3_MODELS_BUCKET` | `signature-images`, `signature-models` |
 | `S3_CREATE_BUCKETS` | `false` |
 | `S3_DIRECT_IMAGE_URLS` | `true` |
-| `SIGNATURE_DEVICE` | `cpu` |
-| `SIGNATURE_TORCH_THREADS` | `1` |
-| `SIGNATURE_MODEL_SOURCE` | `local` |
-| `SIGNATURE_MAX_UPLOAD_MB` | `4` |
-| `SIGNATURE_MAX_IMAGE_PIXELS` | `12000000` |
+| `SIGNATURE_DEVICE`, `SIGNATURE_TORCH_THREADS` | `cpu`, `1` |
+| `SIGNATURE_MODEL_SOURCE` | `local`; trusted packaged model also stored in the models bucket |
+| `SIGNATURE_MAX_UPLOAD_MB`, `SIGNATURE_MAX_IMAGE_PIXELS` | `4`, `12000000` |
 | `AUTH_SESSION_HOURS` | `24` |
+| `PORT` | `8000`, matching the Dockerfile's server command |
 | `VERCEL_SUPPORT_LARGE_FUNCTIONS` | `1` |
-| `VERCEL_ANALYZE_BUILD_OUTPUT` | `1` while checking bundle size |
+| `VERCEL_ANALYZE_BUILD_OUTPUT` | `0` |
 
-`VERCEL` itself is set by the platform; do not manually set it for normal local development. For temporary AWS credentials, also set `S3_SESSION_TOKEN` and refresh all three before expiry; omit it when using the IAM key above. The custom `S3_*` names avoid inheriting platform AWS placeholder credentials. Local `AWS_*` credentials remain supported.
+Use a direct database connection for migrations, preserving the existing Alembic workflow. The deployed app uses the pooled connection for requests. Changes to Vercel environment variables require a new deployment. Preview environments are disabled and have not been provisioned with production credentials.
 
-The packaged model is loaded from the deployment bundle and published to the private models bucket on startup if absent; only `/tmp` may be used for temporary caches. No training workspace is needed. With existing S3 artifacts, `SIGNATURE_MODEL_SOURCE=s3` is optional, but it adds model-download work on cold startup.
+## GitHub CI/CD
 
-## 7. Verify the hosted app and URL
+GitHub Actions continues to provide the **API CI / Test, build and publish** workflow. The production deployment above was created through the Vercel API from the exact pushed GitHub commit.
 
-1. Wait for **Ready** in Vercel's deployment view. Check build logs for the function's final bundle size; it must fit the enabled large-function limit.
-2. Open the project-assigned **`https://YOUR-PROJECT.vercel.app`** URL. Use `/health` to verify model and persistence readiness, `/docs` for Swagger, and `/` for the frontend. The first request after a cold start may take longer while Python imports and the model loads.
-3. Sign up (or log in if you seeded the cloud demo account), upload a document smaller than 4 MiB and select **Execute detection**. Confirm the PNG preview/download, then sign out and log in again. Verify your deployment's logs if startup or storage returns an error.
-4. The URL will work independently of your laptop. There is no Cloudflare tunnel or Windows runner involved. Review Vercel's deployment protection settings if you need to share a preview link with someone outside your account.
+**Automatic redeployment on future pushes is not configured/verified yet.** The connector's create-or-reuse Git-link helper returned a conflict for the already-created project. To finish Git-based CD in the browser:
 
-No actual `vercel.app` hostname can be confirmed until you import and successfully deploy the project in your account.
+1. Open the existing `signature-detection` project in Vercel.
+2. Go to **Settings -> Git -> Connect Git Repository**.
+3. Select `AdilBokhari/Signature-Detection` and set the production branch to `main`.
+4. Keep the Container framework preset, existing production environment variables and `PORT=8000`.
+5. For subsequent code changes, check GitHub Actions and the matching Vercel production deployment. Require passing checks before merging into main if your repository plan supports branch protection.
 
-## 8. CI/CD after the first deployment
+The Git integration is separate from Actions: Vercel does not inherently wait for an unrelated Actions run on a direct push. Its Container builder uses source and the Dockerfile, not the GHCR image produced by Actions.
 
-GitHub Actions **API CI → Test, build and publish** runs lint, real-model tests with temporary PostgreSQL/S3 services, a Docker build and a smoke test. Successful non-PR runs publish the tested image to GHCR. The old self-hosted laptop deployment job has been removed.
+## Completed verification
 
-The **Vercel GitHub integration** separately builds/deploys pushes to the configured production branch and can create preview deployments. Vercel installs the application from source; it does not use the GHCR image. You do not need Vercel tokens in GitHub Actions for this integration. [Vercel GitHub deployments](https://vercel.com/docs/git/vercel-for-github).
+The live API passed model SHA-256/readiness, PostgreSQL/storage readiness, frontend assets, Swagger/OpenAPI, wrong-password rejection, authenticated login, a model prediction using an **800 x 1000 generated page**, private signed PNG download, PNG checksum/dimensions, saved job retrieval, token revocation and logout. The generated page returned zero detections; this is a deployment smoke test, not a rerun of dataset accuracy evaluation.
 
-For production changes to wait for checks: after one CI run, open GitHub **Settings → Rules → Rulesets** (or branch protection), target the production branch, require pull requests and the **Test, build and publish** status check, and avoid direct pushes to that branch. Merge only after checks pass. Vercel's automatic Git deployment does **not** inherently wait for a separate Actions workflow on the same push; branch protection provides the merge gate when your GitHub plan/repository supports it. Preview resources must be separate from production, or restrict preview deployment accordingly.
+Edge browser checks passed demo login, signup, upload/execute, prediction display, PNG download, reload/session restoration, logout, unauthenticated routing and mobile width. A string-evaluation assertion in the test harness was replaced with a DOM-property assertion to respect the app's Content Security Policy; the app's CSP was not weakened.
 
-For a CI/CD demonstration, show the pull request's passing Actions run, the merged production commit, Vercel's successful deployment for that commit and the resulting frontend/Swagger URL. You can promote a previous compatible deployment in Vercel to roll back code; database schema/data are not automatically rolled back.
+An automatic approval review rejected one held-out-document upload test due to possible sensitivity. A separately approved parallel browser test had already submitted that document before the rejection arrived. Its original/predicted objects and job/result rows were subsequently removed. Final checks used only a generated synthetic image.
 
-## Troubleshooting
-
-| Symptom | Check |
-|---|---|
-| Standard 500 MB bundle error | Large functions enabled, Fluid/Active CPU, and deployment environment variable applied before rebuild |
-| Torch CUDA dependencies or oversized bundle | Locked CPU indexes from `pyproject.toml`/`uv.lock`; do not replace with unconstrained torch requirements |
-| Missing weights or `vendor.yolox` import | Serving files included in the pushed branch and Vercel bundle; inspect `.vercelignore` |
-| Missing `alembic_version` / schema error | Run step 4 against the same database used by that deployment |
-| PostgreSQL unavailable | Cloud hostname/port, SSL, encoded password, correct database and pooled runtime URL |
-| S3 `403` / signature error | Bucket names, region, IAM policy, custom `S3_*` credentials, and any expired session token |
-| Upload `413` | Image file must be at most 4 MiB on Vercel, including room for multipart overhead below the platform limit |
-| PNG preview fails after several minutes | Signed URL expired; execute again, and check the bucket's public HTTPS endpoint |
-| Timeout or memory limit | Inspect runtime logs and decoded image size; if realistic demo inputs still exceed the function budget, use a container host for the backend |
-| Login works locally but not online | Cloud database is separate; sign up or explicitly seed the cloud account |
-
-The frontend and backend were tested locally. Vercel packaging, cloud connectivity, cold-start behavior and resource usage must still be verified during the first real cloud deployment.
-
-The older binary `/predict` and model-artifact download routes still pass their response through the function and remain subject to Vercel's body limit. Use the frontend's `/jobs` plus signed-result-link flow for larger predicted images; obtain model artifacts through your private bucket tooling rather than proxying the weight file through Vercel.
+Runtime error/fatal log scans found no matching errors after verification. No log drain or external monitoring service is configured. Verification JSON, generated PNG and screenshots are local in ignored `.artifacts/`. Credentials are absent from committed documentation and deployment reports.

@@ -26,7 +26,7 @@ Skip the credential-generation command if `.env` already exists. Open **http://1
 
 ## Deploy with GitHub Actions and Vercel
 
-Follow the [step-by-step Vercel guide](docs/vercel-deployment.md) to provision cloud PostgreSQL/private S3, import your GitHub repository, set environment variables and receive a public URL. GitHub Actions handles CI; Vercel's Git integration handles deployment. The model requires Vercel's large Python functions beta. Cloud deployment has not been performed yet.
+Follow the [step-by-step Vercel guide](docs/vercel-deployment.md) to provision cloud PostgreSQL/private S3, import your GitHub repository, set environment variables and receive a public URL. GitHub Actions handles CI; Vercel's Git integration handles deployment. The app is live at **https://signature-detection-six.vercel.app**, using the Container runtime and Neon PostgreSQL/private S3 storage. Native Python packaging hit a size-limit error. The guide records the verified deployment and the remaining browser step to connect automatic Git-based redeployment.
 
 The Cloudflare tunnel has been stopped, and the laptop deployment job removed. See the [retirement note](docs/public-demo.md) and [current CI guide](docs/github-actions-deployment.md).
 
