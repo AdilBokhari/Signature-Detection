@@ -111,25 +111,17 @@ $env:SIGNATURE_IMAGE = $Image
 $env:PORT = [string]$Port
 
 try {
-    # Send the token as UTF-8 without a BOM, independently of PowerShell's native pipeline encoding.
-    $previousOutputEncoding = $OutputEncoding
+    # Check repository-scoped access directly. Docker Desktop's unscoped login
+    # preflight can reject a valid read-only GITHUB_TOKEN before any image pull.
+    $basicAuth = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($env:GHCR_USERNAME + ':' + $env:GHCR_TOKEN))
+    $repository = ($Image -split '@')[0].Substring('ghcr.io/'.Length)
     try {
-        $OutputEncoding = New-Object System.Text.UTF8Encoding($false)
-        $env:GHCR_TOKEN | & $script:DockerExecutable login ghcr.io --username $env:GHCR_USERNAME --password-stdin
-        $loginExitCode = $LASTEXITCODE
-        if ($loginExitCode -ne 0) {
-            # Distinguish token/package access from a Docker Desktop registry connection failure.
-            $basicAuth = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($env:GHCR_USERNAME + ':' + $env:GHCR_TOKEN))
-            $repository = ($Image -split '@')[0].Substring('ghcr.io/'.Length)
-            try {
-                $registryReply = Invoke-RestMethod -Uri ('https://ghcr.io/token?service=ghcr.io&scope=repository:' + $repository + ':pull') -Headers @{Authorization=('Basic ' + $basicAuth)} -TimeoutSec 30
-                if ($registryReply.token) { Write-Warning 'Direct GHCR pull authentication succeeded; Docker Desktop registry login failed.' }
-            } catch {
-                Write-Warning ('Direct GHCR pull authentication also failed; HTTP status: ' + [int]$_.Exception.Response.StatusCode)
-            } finally { $basicAuth = $null; $registryReply = $null }
-            throw 'GHCR login failed. Check registry access and the Docker Desktop network connection.'
-        }
-    } finally { $OutputEncoding = $previousOutputEncoding }
+        $registryReply = Invoke-RestMethod -Uri ('https://ghcr.io/token?service=ghcr.io&scope=repository:' + $repository + ':pull') -Headers @{Authorization=('Basic ' + $basicAuth)} -TimeoutSec 30
+        if (-not $registryReply.token) { throw 'GHCR did not grant a pull token.' }
+        $authJson = @{auths=@{'ghcr.io'=@{auth=$basicAuth}}} | ConvertTo-Json -Depth 4 -Compress
+        [IO.File]::WriteAllText((Join-Path $authDirectory 'config.json'), $authJson, (New-Object Text.UTF8Encoding($false)))
+        Write-Host 'Verified repository-scoped GHCR authentication.'
+    } finally { $basicAuth = $null; $registryReply = $null; $authJson = $null }
     $env:GHCR_TOKEN = ''
 
     # Pull first: a registry/network failure leaves the running service untouched.
