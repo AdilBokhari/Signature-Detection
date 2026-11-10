@@ -111,8 +111,25 @@ $env:SIGNATURE_IMAGE = $Image
 $env:PORT = [string]$Port
 
 try {
-    $env:GHCR_TOKEN | & $script:DockerExecutable login ghcr.io --username $env:GHCR_USERNAME --password-stdin
-    if ($LASTEXITCODE -ne 0) { throw 'GHCR login failed. Check the package permission for this repository.' }
+    # Send the token as UTF-8 without a BOM, independently of PowerShell's native pipeline encoding.
+    $previousOutputEncoding = $OutputEncoding
+    try {
+        $OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+        $env:GHCR_TOKEN | & $script:DockerExecutable login ghcr.io --username $env:GHCR_USERNAME --password-stdin
+        $loginExitCode = $LASTEXITCODE
+        if ($loginExitCode -ne 0) {
+            # Distinguish token/package access from a Docker Desktop registry connection failure.
+            $basicAuth = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($env:GHCR_USERNAME + ':' + $env:GHCR_TOKEN))
+            $repository = ($Image -split '@')[0].Substring('ghcr.io/'.Length)
+            try {
+                $registryReply = Invoke-RestMethod -Uri ('https://ghcr.io/token?service=ghcr.io&scope=repository:' + $repository + ':pull') -Headers @{Authorization=('Basic ' + $basicAuth)} -TimeoutSec 30
+                if ($registryReply.token) { Write-Warning 'Direct GHCR pull authentication succeeded; Docker Desktop registry login failed.' }
+            } catch {
+                Write-Warning ('Direct GHCR pull authentication also failed; HTTP status: ' + [int]$_.Exception.Response.StatusCode)
+            } finally { $basicAuth = $null; $registryReply = $null }
+            throw 'GHCR login failed. Check registry access and the Docker Desktop network connection.'
+        }
+    } finally { $OutputEncoding = $previousOutputEncoding }
     $env:GHCR_TOKEN = ''
 
     # Pull first: a registry/network failure leaves the running service untouched.
