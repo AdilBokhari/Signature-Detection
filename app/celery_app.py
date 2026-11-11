@@ -6,8 +6,9 @@ celery_app = Celery(
     "signature_detection",
     broker=os.getenv(
         "CELERY_BROKER_URL",
-        "amqp://guest:guest@localhost:5672//",
+        "amqp://guest:guest@rabbitmq:5672//",
     ),
+    include=["app.tasks"],
 )
 
 celery_app.conf.update(

@@ -25,6 +25,7 @@ def read_upload(file: UploadFile, maximum: int) -> bytes:
 def view_job(session: Session, job: Job, result: Result | None = None) -> JobView:
     if result is None and job.status == "succeeded":
         result = session.scalar(select(Result).where(Result.job_id == job.id))
+
     output = None
     if result:
         output = ResultView(
@@ -38,6 +39,7 @@ def view_job(session: Session, job: Job, result: Result | None = None) -> JobVie
             created_at=result.created_at,
             image_url=f"/jobs/{job.id}/images/output",
         )
+
     return JobView(
         id=job.id,
         status=job.status,
@@ -56,13 +58,15 @@ def view_job(session: Session, job: Job, result: Result | None = None) -> JobVie
 
 
 def owned_job(session: Session, identifier: uuid.UUID, user_id: uuid.UUID) -> Job:
-    job = session.scalar(select(Job).where(Job.id == identifier, Job.user_id == user_id))
+    job = session.scalar(
+        select(Job).where(Job.id == identifier, Job.user_id == user_id)
+    )
     if job is None:
         raise HTTPException(404, "Job not found.")
     return job
 
 
-def run_job(
+def create_job(
     request: Request,
     session: Session,
     user_id: uuid.UUID,
@@ -72,73 +76,114 @@ def run_job(
     nms_iou: float,
 ):
     settings = request.app.state.settings
+
     try:
         decode_document(payload, settings.max_image_pixels)
     except InvalidDocument as error:
         raise HTTPException(error.status_code, str(error)) from error
+
     identifier = uuid.uuid4()
+
     job = Job(
         id=identifier,
         user_id=user_id,
         model_sha256=request.app.state.detector.sha256,
-        original_filename=filename.replace("\\", "/").rsplit("/", 1)[-1][:255] or "document",
+        original_filename=filename.replace("\\", "/").rsplit("/", 1)[-1][:255]
+        or "document",
         input_key=f"users/{user_id}/jobs/{identifier}/input",
         input_sha256=hashlib.sha256(payload).hexdigest(),
         confidence=confidence,
         nms_iou=nms_iou,
+        status="pending",
     )
+
     session.add(job)
     session.commit()
-    storage = request.app.state.storage
-    output_key = f"users/{user_id}/jobs/{identifier}/prediction.png"
-    output_written = False
+
     try:
-        storage.put(settings.s3_images_bucket, job.input_key, payload, "application/octet-stream")
-        job.status, job.started_at = "running", now()
+        request.app.state.storage.put(
+            settings.s3_images_bucket,
+            job.input_key,
+            payload,
+            "application/octet-stream",
+        )
+    except Exception as error:
+        session.rollback()
+        job = session.get(Job, identifier)
+        job.status = "failed"
+        job.error = "Could not store uploaded document."
+        job.finished_at = now()
         session.commit()
-        prediction = request.app.state.detector.predict(payload, confidence, nms_iou)
-        output_written = True
-        storage.put(settings.s3_images_bucket, output_key, prediction.png, "image/png")
+        raise HTTPException(503, "Could not store uploaded document.") from error
+
+    return job
+
+
+def process_job(job_id: str, session: Session, settings, storage, detector):
+    identifier = uuid.UUID(job_id)
+    job = session.get(Job, identifier)
+
+    if job is None or job.status != "pending":
+        return
+
+    job.status = "running"
+    job.started_at = now()
+    session.commit()
+
+    output_key = (
+        f"users/{job.user_id}/jobs/{job.id}/prediction.png"
+    )
+
+    try:
+        payload = storage.get(
+            settings.s3_images_bucket,
+            job.input_key,
+            settings.max_upload_bytes,
+        )
+
+        prediction = detector.predict(
+            payload,
+            job.confidence,
+            job.nms_iou,
+        )
+
+        storage.put(
+            settings.s3_images_bucket,
+            output_key,
+            prediction.png,
+            "image/png",
+        )
+
         result = Result(
             job_id=job.id,
             output_key=output_key,
             output_sha256=hashlib.sha256(prediction.png).hexdigest(),
             detection_count=prediction.count,
             detections=[
-                {"box": list(item.box), "score": item.score, "label": "signature"}
+                {
+                    "box": list(item.box),
+                    "score": item.score,
+                    "label": "signature",
+                }
                 for item in prediction.detections
             ],
             width=prediction.width,
             height=prediction.height,
             inference_ms=prediction.inference_ms,
         )
+
         session.add(result)
-        job.status, job.finished_at = "succeeded", now()
+        job.status = "succeeded"
+        job.finished_at = now()
         session.commit()
-        return job, result, prediction
-    except Exception as error:
+
+    except Exception:
         session.rollback()
-        LOGGER.exception("Persisted prediction failed for job %s", identifier)
-        if output_written:
-            try:
-                storage.delete(settings.s3_images_bucket, output_key)
-            except Exception:
-                LOGGER.exception("Could not remove uncommitted output for job %s", identifier)
-        try:
-            failed = session.get(Job, identifier)
-            failed.status, failed.error, failed.finished_at = (
-                "failed",
-                "Prediction or storage operation failed.",
-                now(),
-            )
+        LOGGER.exception("Prediction failed for job %s", identifier)
+
+        failed_job = session.get(Job, identifier)
+        if failed_job:
+            failed_job.status = "failed"
+            failed_job.error = "Prediction or storage operation failed."
+            failed_job.finished_at = now()
             session.commit()
-        except Exception:
-            session.rollback()
-            LOGGER.exception("Could not record failed status for job %s", identifier)
-        raise HTTPException(
-            503,
-            {
-                "message": "Job could not complete. Check its status and server logs.",
-                "job_id": str(identifier),
-            },
-        ) from error

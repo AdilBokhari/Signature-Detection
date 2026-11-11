@@ -1,3 +1,4 @@
+
 from __future__ import annotations
 
 import hashlib
@@ -11,10 +12,11 @@ from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 
 from app.dependencies import SessionDependency, UserDependency
-from app.jobs import owned_job, read_upload, run_job, view_job
+from app.jobs import create_job, owned_job, read_upload, view_job
 from app.models import AccessSession, Job, Result, User, now
 from app.schemas import JobList, JobView, Login, Registration, TokenView, UserView
 from app.security import hash_password, token_hash, verify_password
+from app.tasks import process_signature_job
 
 router = APIRouter()
 DUMMY_HASH = hash_password("dummy-login-password-only")
@@ -78,7 +80,7 @@ def me(user: UserDependency):
     response_model=JobView,
     status_code=201,
     tags=["Jobs"],
-    summary="Run detection and save a job, images and structured results",
+    summary="Submit document for background signature detection",
 )
 def submit_job(
     request: Request,
@@ -89,10 +91,30 @@ def submit_job(
     nms_iou: Annotated[float, Query(ge=0.01, le=1)] = 0.65,
 ):
     payload = read_upload(file, request.app.state.settings.max_upload_bytes)
-    job, result, _ = run_job(
-        request, session, user.id, payload, file.filename or "document", confidence, nms_iou
+
+    job = create_job(
+        request,
+        session,
+        user.id,
+        payload,
+        file.filename or "document",
+        confidence,
+        nms_iou,
     )
-    return view_job(session, job, result)
+
+    try:
+        process_signature_job.delay(str(job.id))
+    except Exception as error:
+        session.rollback()
+        failed_job = session.get(Job, job.id)
+        if failed_job is not None:
+            failed_job.status = "failed"
+            failed_job.error = "Background job submission failed."
+            failed_job.finished_at = now()
+            session.commit()
+        raise HTTPException(503, "Background job submission failed.") from error
+
+    return view_job(session, job)
 
 
 @router.get("/jobs", response_model=JobList, tags=["Jobs"])
