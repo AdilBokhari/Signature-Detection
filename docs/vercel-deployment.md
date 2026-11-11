@@ -2,13 +2,14 @@
 
 Deployed and verified on **10 November 2026**.
 
+**11 November 2026 merge update:** PR #1's Celery integration is available in root Compose. Vercel retains inline inference with `SIGNATURE_JOB_EXECUTION=inline`; it needs no laptop worker or RabbitMQ. The frontend supports either response mode. See [background jobs](background-jobs.md) for local queue tests and requirements for cloud worker hosting.
+
 - App: **https://signature-detection-six.vercel.app**
 - Swagger: **https://signature-detection-six.vercel.app/docs**
 - Health: **https://signature-detection-six.vercel.app/health**
 - Vercel project: `signature-detection`, team `bokhariadil-9717s-projects`.
 - Runtime: **Container**, built from the existing root Dockerfile, with Fluid compute in Singapore (`sin1`).
-- Deployed code: `49c708215b6527457419675b749bf70d38cbce42` (`Configure Vercel container deployment`).
-- Deployment: `dpl_G8eomwGQiPQdJJty66B9a9pg3KQv`, status **READY**.
+- Previous verified release: `49c708215b6527457419675b749bf70d38cbce42` (`Configure Vercel container deployment`), deployment `dpl_G8eomwGQiPQdJJty66B9a9pg3KQv`, **READY**. The merge update uses the same runtime and data stores; find the deployed source SHA in the Vercel deployment's Git metadata.
 
 ## Account and storage setup
 
@@ -48,6 +49,7 @@ The demo account is shared and has a publicly documented password. Use your own 
 | `SIGNATURE_MODEL_SOURCE` | `local`; trusted packaged model also stored in the models bucket |
 | `SIGNATURE_MAX_UPLOAD_MB`, `SIGNATURE_MAX_IMAGE_PIXELS` | `4`, `12000000` |
 | `AUTH_SESSION_HOURS` | `24` |
+| `SIGNATURE_JOB_EXECUTION` | `inline`; Celery/RabbitMQ are local Docker services |
 | `PORT` | `8000`, matching the Dockerfile's server command |
 | `VERCEL_SUPPORT_LARGE_FUNCTIONS` | `1` |
 | `VERCEL_ANALYZE_BUILD_OUTPUT` | `0` |

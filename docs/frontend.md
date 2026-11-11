@@ -4,6 +4,8 @@ The frontend is served by FastAPI itself; it needs no Node.js build or separate 
 
 ## Run locally with uv
 
+The frontend supports immediate results and queued jobs. Root Compose enables Celery/RabbitMQ; the uv commands below default to inline inference. See [background job setup](background-jobs.md).
+
 From the project root in PowerShell, with Docker Desktop running:
 
 ```powershell

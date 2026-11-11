@@ -1,4 +1,5 @@
 Datasets/
+.DS_Store
 
 # Keep training data, reports, checkpoints, and the source archive local.
 signature_yolox/*

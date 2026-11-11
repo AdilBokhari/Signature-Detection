@@ -59,6 +59,16 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     services:
+      rabbitmq:
+        image: rabbitmq:4.1-alpine
+        env:
+          RABBITMQ_DEFAULT_USER: signature
+          RABBITMQ_DEFAULT_PASS: ci-broker-only
+        ports:
+          - 5672:5672
+        options: >-
+          --health-cmd "rabbitmq-diagnostics -q ping"
+          --health-interval 5s --health-timeout 5s --health-retries 20
       postgres:
         image: postgres:17
         env:
@@ -94,7 +104,9 @@ jobs:
           cache-dependency-glob: uv.lock
 
       - name: Install locked dependencies
-        run: uv sync --frozen
+        run: |
+          uv lock --check
+          uv sync --frozen
 
       - name: Verify the packaged model
         id: model
@@ -131,6 +143,7 @@ jobs:
           TEST_S3_ENDPOINT_URL: http://127.0.0.1:18333
           AWS_ACCESS_KEY_ID: ci-access
           AWS_SECRET_ACCESS_KEY: ci-storage-only
+          TEST_BROKER_URL: amqp://signature:ci-broker-only@127.0.0.1:5672//
         run: uv run --frozen pytest -q
 
       - name: Set up Docker Buildx

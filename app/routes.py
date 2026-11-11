@@ -11,7 +11,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 
 from app.dependencies import SessionDependency, UserDependency
-from app.jobs import owned_job, read_upload, run_job, view_job
+from app.jobs import create_job, owned_job, read_upload, run_job, view_job
 from app.models import AccessSession, Job, Result, User, now
 from app.schemas import JobList, JobView, Login, Registration, TokenView, UserView
 from app.security import hash_password, token_hash, verify_password
@@ -78,10 +78,12 @@ def me(user: UserDependency):
     response_model=JobView,
     status_code=201,
     tags=["Jobs"],
-    summary="Run detection and save a job, images and structured results",
+    summary="Submit a document for signature detection",
+    responses={202: {"model": JobView, "description": "Queued; poll GET /jobs/{id}."}},
 )
 def submit_job(
     request: Request,
+    response: Response,
     user: UserDependency,
     session: SessionDependency,
     file: Annotated[UploadFile, File(description="One document image.")],
@@ -89,10 +91,43 @@ def submit_job(
     nms_iou: Annotated[float, Query(ge=0.01, le=1)] = 0.65,
 ):
     payload = read_upload(file, request.app.state.settings.max_upload_bytes)
-    job, result, _ = run_job(
-        request, session, user.id, payload, file.filename or "document", confidence, nms_iou
+    if request.app.state.settings.job_execution == "inline":
+        job, result, _ = run_job(
+            request, session, user.id, payload, file.filename or "document", confidence, nms_iou
+        )
+        return view_job(session, job, result)
+
+    job = create_job(
+        request,
+        session,
+        user.id,
+        payload,
+        file.filename or "document",
+        confidence,
+        nms_iou,
     )
-    return view_job(session, job, result)
+
+    try:
+        # Import only in queue mode: Vercel's inline app needs no broker or worker.
+        from app.tasks import process_signature_job
+
+        process_signature_job.apply_async(args=[str(job.id)], task_id=str(job.id))
+    except Exception as error:
+        session.rollback()
+        failed_job = session.scalar(select(Job).where(Job.id == job.id).with_for_update())
+        if failed_job is not None and failed_job.status == "pending":
+            failed_job.status = "failed"
+            failed_job.error = "Background job submission failed."
+            failed_job.finished_at = now()
+            session.commit()
+        raise HTTPException(
+            503, {"message": "Background job submission failed.", "job_id": str(job.id)}
+        ) from error
+
+    response.status_code = 202
+    response.headers["Location"] = f"/jobs/{job.id}"
+    session.refresh(job)
+    return view_job(session, job)
 
 
 @router.get("/jobs", response_model=JobList, tags=["Jobs"])

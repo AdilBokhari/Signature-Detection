@@ -8,6 +8,8 @@ Signature Studio now provides email/password login and signup, an image upload a
 
 ## Users, jobs and storage
 
+Celery/RabbitMQ background jobs are available through root Docker Compose. The frontend handles queued results; local uv and the current Vercel deployment default to inline inference. See [background jobs and verification](docs/background-jobs.md).
+
 The API now includes **PostgreSQL** for users, sessions, jobs/results and model references, plus **S3-compatible storage** for original documents, annotated PNGs and model artifacts. Local Docker uses SeaweedFS; MinIO and AWS S3 are configurable through the same adapter. See the [database and storage guide](docs/persistence.md) for migrations, Docker setup, Swagger authentication, object layout and tests.
 
 Start the dependencies and API locally:

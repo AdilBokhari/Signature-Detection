@@ -244,6 +244,19 @@ $("dropzone").addEventListener("drop", (event) => {
   }
   chooseFile(event.dataTransfer.files[0]);
 });
+async function waitForJob(job) {
+  const deadline = Date.now() + 5 * 60 * 1000;
+  while (job.status === "pending" || job.status === "running") {
+    if (Date.now() > deadline)
+      throw new Error(`Job ${job.id} is still processing. Check GET /jobs/${job.id} in Swagger before submitting again.`);
+    message("job-status", "Your document is queued or processing. Please keep this page open.");
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    job = await (await api(`/jobs/${job.id}`)).json();
+  }
+  if (job.status === "failed")
+    throw new Error(job.error || "Prediction failed. Please try again.");
+  return job;
+}
 $("execute").addEventListener("click", async () => {
   if (busy || !selectedFile) return;
   busy = true;
@@ -262,7 +275,9 @@ $("execute").addEventListener("click", async () => {
   try {
     const body = new FormData();
     body.append("file", selectedFile);
-    const job = await (await api("/jobs", { method: "POST", body })).json();
+    const job = await waitForJob(
+      await (await api("/jobs", { method: "POST", body })).json(),
+    );
     if (!job.result)
       throw new Error("The job did not return a result. Please try again.");
     const link = await (await api(`/jobs/${job.id}/result-link`)).json();

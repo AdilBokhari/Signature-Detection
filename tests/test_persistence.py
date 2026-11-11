@@ -325,3 +325,273 @@ def test_restart_loads_model_from_s3_and_keeps_saved_jobs(
         weights = restarted.get("/models/current/artifacts/weights", headers=headers)
         assert hashlib.sha256(weights.content).hexdigest() == model["sha256"]
         assert (tmp_path / model["sha256"] / "model.pth").is_file()
+
+
+@pytest.fixture
+def queued_client(persistent_client, monkeypatch):
+    from app.tasks import process_signature_job
+
+    client = persistent_client
+    monkeypatch.setitem(
+        client.app.state._state,
+        "settings",
+        replace(client.app.state.settings, job_execution="celery"),
+    )
+    messages = []
+    monkeypatch.setattr(process_signature_job, "apply_async", lambda **kw: messages.append(kw))
+    yield client, messages
+
+
+def process_queued(client, job_id, **kwargs):
+    from app.jobs import process_job
+
+    with client.app.state.database.sessions() as session:
+        process_job(
+            job_id,
+            session,
+            client.app.state.settings,
+            client.app.state.storage,
+            client.app.state.detector,
+            **kwargs,
+        )
+
+
+def test_queue_returns_202_and_duplicate_delivery_has_one_result(queued_client, monkeypatch):
+    client, messages = queued_client
+    _, headers, _, _ = account(client)
+    response = submit(client, headers)
+    assert response.status_code == 202, response.text
+    job = response.json()
+    assert job["status"] == "pending" and job["result"] is None
+    assert response.headers["location"] == f"/jobs/{job['id']}"
+    assert messages == [{"args": [job["id"]], "task_id": job["id"]}]
+    process_queued(client, job["id"])
+    saved = client.get(response.headers["location"], headers=headers).json()
+    assert saved["status"] == "succeeded" and saved["result"]["detection_count"] == 0
+    monkeypatch.setattr(
+        client.app.state.detector, "predict", lambda *_: pytest.fail("duplicate inference")
+    )
+    process_queued(client, job["id"])
+    again = client.get(response.headers["location"], headers=headers).json()
+    assert again["result"]["id"] == saved["result"]["id"]
+    _, other, _, _ = account(client)
+    assert client.get(response.headers["location"], headers=other).status_code == 404
+
+
+def test_queue_publish_failure_is_durable(queued_client, monkeypatch):
+    from app.tasks import process_signature_job
+
+    client, _ = queued_client
+    _, headers, _, _ = account(client)
+
+    def fail(**_):
+        raise ConnectionError("broker offline")
+
+    monkeypatch.setattr(process_signature_job, "apply_async", fail)
+    response = submit(client, headers)
+    assert response.status_code == 503
+    job = client.get("/jobs/" + response.json()["detail"]["job_id"], headers=headers).json()
+    assert job["status"] == "failed" and job["finished_at"] and job["result"] is None
+
+
+def test_queue_retry_cleans_uncertain_upload_and_then_succeeds(queued_client, monkeypatch):
+    client, _ = queued_client
+    _, headers, _, _ = account(client)
+    job = submit(client, headers).json()
+    storage = client.app.state.storage
+    original = storage.put
+
+    def lose_response(bucket, key, data, content_type):
+        original(bucket, key, data, content_type)
+        if key.endswith("prediction.png"):
+            raise RuntimeError("lost upload response")
+
+    monkeypatch.setattr(storage, "put", lose_response)
+    with pytest.raises(RuntimeError, match="lost upload response"):
+        process_queued(client, job["id"])
+    pending = client.get(f"/jobs/{job['id']}", headers=headers).json()
+    assert pending["status"] == "pending" and pending["result"] is None
+    objects = storage.client.list_objects_v2(Bucket=client.app.state.settings.s3_images_bucket)
+    assert not any(
+        job["id"] in obj["Key"] and obj["Key"].endswith("prediction.png")
+        for obj in objects.get("Contents", [])
+    )
+    monkeypatch.setattr(storage, "put", original)
+    process_queued(client, job["id"])
+    assert client.get(f"/jobs/{job['id']}", headers=headers).json()["status"] == "succeeded"
+
+
+def test_queue_final_failure_is_terminal(queued_client, monkeypatch):
+    client, _ = queued_client
+    _, headers, _, _ = account(client)
+    job = submit(client, headers).json()
+
+    def fail(*_):
+        raise RuntimeError("inference unavailable")
+
+    monkeypatch.setattr(client.app.state.detector, "predict", fail)
+    with pytest.raises(RuntimeError):
+        process_queued(client, job["id"], final_attempt=True)
+    saved = client.get(f"/jobs/{job['id']}", headers=headers).json()
+    assert saved["status"] == "failed" and saved["finished_at"] and saved["result"] is None
+    process_queued(client, job["id"])  # Terminal jobs are not restarted on redelivery.
+
+
+@pytest.mark.parametrize("corruption", ["input", "model"])
+def test_queue_rejects_artifact_mismatch(queued_client, corruption):
+    from app.jobs import JobIntegrityError
+
+    client, _ = queued_client
+    _, headers, _, _ = account(client)
+    job = submit(client, headers).json()
+    with client.app.state.database.sessions.begin() as session:
+        saved = session.get(Job, uuid.UUID(job["id"]))
+        if corruption == "input":
+            client.app.state.storage.put(
+                client.app.state.settings.s3_images_bucket,
+                saved.input_key,
+                b"corrupted",
+                "application/octet-stream",
+            )
+        else:
+            # Existing model FK remains valid; use a different detector identity.
+            from types import SimpleNamespace
+
+            with pytest.raises(JobIntegrityError):
+                from app.jobs import process_job
+
+                with client.app.state.database.sessions() as worker_session:
+                    process_job(
+                        job["id"],
+                        worker_session,
+                        client.app.state.settings,
+                        client.app.state.storage,
+                        SimpleNamespace(sha256="0" * 64),
+                    )
+    if corruption == "input":
+        with pytest.raises(JobIntegrityError):
+            process_queued(client, job["id"])
+    assert client.get(f"/jobs/{job['id']}", headers=headers).json()["status"] == "failed"
+
+
+def test_queue_concurrent_delivery_and_rollback_recovery(queued_client, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    client, _ = queued_client
+    _, headers, _, _ = account(client)
+    job = submit(client, headers).json()
+    with client.app.state.database.sessions() as interrupted:
+        row = interrupted.scalar(
+            select(Job).where(Job.id == uuid.UUID(job["id"])).with_for_update()
+        )
+        row.status = "running"
+        interrupted.flush()
+        interrupted.rollback()  # Connection/process loss has the same transactional effect.
+    entered, release = Event(), Event()
+    original = client.app.state.detector.predict
+    calls = []
+
+    def slow(*args):
+        calls.append(1)
+        entered.set()
+        assert release.wait(10)
+        return original(*args)
+
+    monkeypatch.setattr(client.app.state.detector, "predict", slow)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(process_queued, client, job["id"])
+        assert entered.wait(10)
+        second = pool.submit(process_queued, client, job["id"])
+        release.set()
+        first.result(timeout=20)
+        second.result(timeout=20)
+    assert len(calls) == 1
+    assert client.get(f"/jobs/{job['id']}", headers=headers).json()["status"] == "succeeded"
+
+
+@pytest.mark.skipif(
+    not os.getenv("TEST_BROKER_URL"), reason="Requires isolated RabbitMQ credentials."
+)
+def test_real_rabbitmq_worker_round_trip(
+    persistent_client, persistent_settings, monkeypatch, tmp_path
+):
+    import subprocess
+    import sys
+    import time
+
+    from app.celery_app import celery_app
+    from app.tasks import process_signature_job
+
+    client = persistent_client
+    queue = "test-" + uuid.uuid4().hex
+    broker = os.environ["TEST_BROKER_URL"]
+    monkeypatch.setitem(
+        client.app.state._state, "settings", replace(persistent_settings, job_execution="celery")
+    )
+    # A fresh producer connection prevents previous test connection caches affecting this test.
+    original = process_signature_job.apply_async
+
+    def publish(**kwargs):
+        with celery_app.connection_for_write(url=broker) as connection:
+            return original(**kwargs, queue=queue, connection=connection)
+
+    monkeypatch.setattr(process_signature_job, "apply_async", publish)
+    environment = {
+        **os.environ,
+        "DATABASE_URL": persistent_settings.database_url,
+        "S3_ENDPOINT_URL": persistent_settings.s3_endpoint_url,
+        "S3_IMAGES_BUCKET": persistent_settings.s3_images_bucket,
+        "S3_MODELS_BUCKET": persistent_settings.s3_models_bucket,
+        "S3_CREATE_BUCKETS": "true",
+        "CELERY_BROKER_URL": broker,
+        "SIGNATURE_JOB_EXECUTION": "celery",
+        "SIGNATURE_MODEL_SOURCE": "local",
+    }
+    with (tmp_path / "worker.log").open("w+") as log:
+        worker = subprocess.Popen(
+            [
+                sys.executable,
+                "-m",
+                "celery",
+                "-A",
+                "app.celery_app:celery_app",
+                "worker",
+                "--pool=solo",
+                "--concurrency=1",
+                "--queues=" + queue,
+                "--without-gossip",
+                "--without-mingle",
+                "--loglevel=WARNING",
+            ],
+            env=environment,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+        )
+        try:
+            _, headers, _, _ = account(client)
+            response = submit(client, headers)
+            assert response.status_code == 202, response.text
+            job = response.json()
+            deadline = time.monotonic() + 90
+            while time.monotonic() < deadline:
+                assert worker.poll() is None, "Queue worker exited; inspect worker.log."
+                saved = client.get(f"/jobs/{job['id']}", headers=headers).json()
+                if saved["status"] in {"succeeded", "failed"}:
+                    break
+                time.sleep(0.5)
+            assert saved["status"] == "succeeded", saved
+            assert saved["result"]["detection_count"] == 0
+            output = client.get(saved["result"]["image_url"], headers=headers)
+            assert output.status_code == 200
+            assert hashlib.sha256(output.content).hexdigest() == saved["result"]["output_sha256"]
+        finally:
+            worker.terminate()
+            try:
+                worker.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                worker.kill()
+                worker.wait(timeout=10)
+            with celery_app.connection_for_write(url=broker) as connection:
+                connection.channel().queue_delete(queue=queue)

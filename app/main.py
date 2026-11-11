@@ -115,7 +115,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "With DATABASE_URL configured, sign up at POST /users, log in at POST /auth/login, "
             "and enter the bearer token in Authorize. Predictions then save user-owned jobs and "
             "results in PostgreSQL and images/model artifacts in S3-compatible storage. "
-            "POST /jobs runs synchronously and returns saved job/result metadata."
+            "POST /jobs returns 201 with a result in inline mode (the Vercel default), or "
+            "202 in Celery mode; poll GET /jobs/{id} until succeeded or failed. "
+            "POST /predict always returns a PNG synchronously."
         ),
         lifespan=lifespan,
         middleware=[

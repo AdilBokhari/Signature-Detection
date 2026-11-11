@@ -48,7 +48,7 @@ services:
     image: signature-detection-api:local
     ports:
       - '127.0.0.1:${PORT:-8001}:8000'
-    environment:
+    environment: &app-environment
       SIGNATURE_DEVICE: ${SIGNATURE_DEVICE:-cpu}
       SIGNATURE_TORCH_THREADS: ${SIGNATURE_TORCH_THREADS:-2}
       SIGNATURE_MAX_UPLOAD_MB: ${SIGNATURE_MAX_UPLOAD_MB:-20}
@@ -63,11 +63,15 @@ services:
       S3_CREATE_BUCKETS: 'true'
       SIGNATURE_MODEL_SOURCE: ${SIGNATURE_MODEL_SOURCE:-local}
       AUTH_SESSION_HOURS: ${AUTH_SESSION_HOURS:-24}
+      SIGNATURE_JOB_EXECUTION: celery
+      CELERY_BROKER_URL: amqp://signature:${RABBITMQ_PASSWORD:-${POSTGRES_PASSWORD}}@rabbitmq:5672//
     depends_on:
       migrate:
         condition: service_completed_successfully
       objectstore:
         condition: service_started
+      rabbitmq:
+        condition: service_healthy
     init: true
     read_only: true
     tmpfs:
@@ -80,6 +84,52 @@ services:
     cpus: 2.0
     restart: unless-stopped
 
+  rabbitmq:
+    image: rabbitmq:4.1-alpine
+    environment:
+      RABBITMQ_DEFAULT_USER: signature
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:-${POSTGRES_PASSWORD}}
+    ports:
+      - '127.0.0.1:${RABBITMQ_PORT:-5672}:5672'
+    volumes:
+      - rabbitmq-data:/var/lib/rabbitmq
+    healthcheck:
+      test: ['CMD', 'rabbitmq-diagnostics', '-q', 'ping']
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+    mem_limit: 384m
+    cpus: 1.0
+
+  worker:
+    build: .
+    image: signature-detection-api:local
+    command: ['python', '-m', 'app.worker']
+    environment: *app-environment
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      objectstore:
+        condition: service_started
+      rabbitmq:
+        condition: service_healthy
+    healthcheck:
+      disable: true
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp:size=256m,mode=1777
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    mem_limit: 2g
+    cpus: 2.0
+    restart: unless-stopped
+    stop_grace_period: 60s
+
 volumes:
   postgres-data:
   objects-data:
+  rabbitmq-data:

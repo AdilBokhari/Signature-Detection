@@ -36,6 +36,7 @@ class Settings:
     model_cache: Path = Path(tempfile.gettempdir()) / "signature-model-cache"
     session_hours: int = 24
     direct_image_urls: bool = False
+    job_execution: str = "inline"
 
     @classmethod
     def from_environment(cls) -> Settings:
@@ -59,6 +60,11 @@ class Settings:
         custom_secret_key = os.getenv("S3_SECRET_ACCESS_KEY") or None
         if bool(custom_access_key) != bool(custom_secret_key):
             raise ValueError("Set both S3_ACCESS_KEY_ID and S3_SECRET_ACCESS_KEY.")
+        job_execution = os.getenv("SIGNATURE_JOB_EXECUTION", "inline").lower()
+        if job_execution not in {"inline", "celery"}:
+            raise ValueError("SIGNATURE_JOB_EXECUTION must be inline or celery.")
+        if job_execution == "celery" and not (database_url and os.getenv("CELERY_BROKER_URL")):
+            raise ValueError("Celery execution requires DATABASE_URL and CELERY_BROKER_URL.")
         return cls(
             model_path=model,
             metadata_path=metadata.resolve(),
@@ -70,6 +76,7 @@ class Settings:
             ),
             max_image_pixels=positive_integer("SIGNATURE_MAX_IMAGE_PIXELS", 40_000_000),
             database_url=database_url,
+            job_execution=job_execution,
             s3_endpoint_url=os.getenv("S3_ENDPOINT_URL") or None,
             s3_region=os.getenv("S3_REGION") or os.getenv("AWS_DEFAULT_REGION", "us-east-1"),
             s3_access_key=custom_access_key or os.getenv("AWS_ACCESS_KEY_ID") or None,

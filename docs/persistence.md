@@ -1,4 +1,4 @@
-**Frontend update:** see [local login/signup and upload testing](frontend.md) and [Vercel deployment](vercel-deployment.md). The API Docker container is stopped for uv testing on port 8001; PostgreSQL and SeaweedFS remain running. The frontend supports email/password signup with a minimum of eight characters.
+**Execution modes:** see [background jobs](background-jobs.md), [local login/signup and upload testing](frontend.md) and [Vercel deployment](vercel-deployment.md). Root Compose uses Celery/RabbitMQ; uv and Vercel default to inline inference. Signup accepts email/password with a minimum of eight password characters.
 
 # PostgreSQL and S3-compatible storage
 
